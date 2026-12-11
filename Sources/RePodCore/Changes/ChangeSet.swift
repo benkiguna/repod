@@ -125,7 +125,7 @@ extension ChangeSet {
     }
 
     /// A file for an entry - restoring a missing one or replacing the current one.
-    mutating func queueFileImport(_ job: PendingFileImport) {
+    public mutating func queueFileImport(_ job: PendingFileImport) {
         fileImports[job.id] = job
         summarizeFileImports()
     }

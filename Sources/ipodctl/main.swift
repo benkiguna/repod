@@ -52,6 +52,9 @@ ipodctl - reads and writes an iPod's library. The web page runs it; it can be us
                         setting album and albumartist moves songs into another album
   retag MANIFEST.json [--apply]
                         different values for different songs, in one write
+  replace MANIFEST.json [--apply]
+                        a new file for songs already on the iPod (converted if the iPod would not play it);
+                        plays, artwork and playlists stay, the old file goes after the write
   playlist --list       the playlists and how many songs each has
   playlist MANIFEST.json [--apply]
                         playlists made, filled, emptied, renamed or removed, in one write
@@ -84,6 +87,7 @@ case "apply": ApplyCommand.run
 case "dump": DumpCommand.run
 case "edit": EditCommand.run
 case "retag": RetagCommand.run
+case "replace": ReplaceCommand.run
 case "playlist": PlaylistCommand.run
 case "regroup": RegroupCommand.run
 case "add": AddCommand.run

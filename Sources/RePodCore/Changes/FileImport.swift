@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import ITDBKit
 
 /// A file chosen for an entry that has no file. It waits for `apply()` together
@@ -34,6 +35,35 @@ public struct PendingFileImport: Identifiable, Sendable {
         return nil
     }
     public var needsConversion: Bool { !verdict.isSupported }
+
+    /// A new file for a track that has one on the iPod - converted on the way in when the
+    /// iPod would not play it as it is. The source is only read; the file that goes away
+    /// after the write is the track's current one on the iPod.
+    public static func replacement(for track: ITTrack, with source: URL, on paths: IPodPaths,
+                                   capabilities: IPodCapabilities) async throws -> PendingFileImport {
+        let title = track.title ?? "?"
+        guard let current = track.fileURL(on: paths) else { throw FileImportError.currentFileUnknown(title) }
+        guard current.standardizedFileURL != source.standardizedFileURL else { throw FileImportError.sameFile(title) }
+        guard let stream = await AudioFiles.stream(at: source) else { throw FileImportError.unreadable(source) }
+        let verdict = AudioCompatibility.verdict(for: stream, on: capabilities)
+        let kind: TrackFileKind
+        switch verdict {
+        case .rejected(let reason): throw FileImportError.rejected(source, reason: reason)
+        case .convertible(_, let target): kind = target.kindForDevice
+        case .supported:
+            guard let found = TrackFileKind.from(formatID: stream.formatID, fileExtension: source.pathExtension) else {
+                throw FileImportError.unreadable(source)
+            }
+            kind = found
+        }
+        let seconds = (try? await AVURLAsset(url: source).load(.duration).seconds) ?? 0
+        return PendingFileImport(
+            id: track.uniqueID, album: track.album ?? "", title: title, source: source, verdict: verdict,
+            formatLabel: AudioCompatibility.label(for: stream),
+            durationMilliseconds: UInt32(clamping: Int(seconds.isFinite ? seconds * 1000 : 0)),
+            bitRate: UInt32(clamping: stream.bitRate / 1000), sampleRate: UInt32(clamping: stream.sampleRate),
+            kind: kind, replacing: current)
+    }
 }
 
 /// A file that has been examined but not assigned yet. The interface shows its format
