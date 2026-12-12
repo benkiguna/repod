@@ -6,6 +6,9 @@ Two kinds of proposal:
   loose  songs with no album: the recording is found from "Artist - Title", its release is chosen, and
          songs of the same release become one album.
 
+Either may also carry a genre: the language Apple's store files the album under (see `apple_album`), which
+MusicBrainz almost never knows. An album that needs nothing from MusicBrainz can be proposed for that alone.
+
 Nothing is written here. A proposal is a list of values per song; `ipodctl retag` does the writing.
 """
 from __future__ import annotations
@@ -17,7 +20,7 @@ import re
 import shutil
 import subprocess
 import urllib.parse
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import enrich
 
@@ -29,9 +32,10 @@ PICTURES = enrich.HOME / "artist-art"
 
 # What an accepted proposal may change, as the page offers it. The values are `ipodctl retag` fields.
 GROUPS = {"tracks": ["track", "tracks", "disc", "discs"], "year": ["year"], "albumartist": ["albumartist"],
-          "album": ["album"], "title": ["title"], "artist": ["artist"]}
-# What is ticked at first. An existing album keeps its name, its titles and its artists unless asked.
-DEFAULT = {"album": ["tracks", "year", "albumartist"], "loose": list(GROUPS)}
+          "album": ["album"], "title": ["title"], "artist": ["artist"], "genre": ["genre"]}
+# What is ticked at first. An existing album keeps its name, its titles and its artists unless asked. A proposal
+# with a genre says for itself whether the genre is ticked (its "default"): only when it replaces no language.
+DEFAULT = {"album": ["tracks", "year", "albumartist"], "loose": [g for g in GROUPS if g != "genre"]}
 
 
 def mb(path: str, **params):
@@ -59,7 +63,7 @@ def songs_of(dump: dict) -> list:
              "album": t.get("album") or "", "albumartist": t.get("albumArtist") or "",
              "track": t.get("trackNumber") or 0, "tracks": t.get("totalTracks") or 0,
              "disc": t.get("discNumber") or 0, "discs": t.get("totalDiscs") or 0,
-             "year": t.get("year") or 0, "seconds": t.get("durationSeconds") or 0} for t in dump["tracks"]]
+             "year": t.get("year") or 0, "seconds": t.get("durationSeconds") or 0, "genre": t.get("genre") or ""} for t in dump["tracks"]]
 
 
 def level(score: float) -> str:
@@ -217,8 +221,10 @@ def proposals(songs: list, log=print, stop=lambda: False) -> list:
         else:
             loose.append(s)
     need = {k: v for k, v in albums.items() if any(not x["track"] or not x["year"] or not x["albumartist"] for x in v)}
-    total = len(need) + len(loose)
-    log(f"{len(need)} albums are missing numbers and {len(loose)} songs have no album.")
+    languages = {k: v for k, v in albums.items() if worth_a_language(v)}
+    total = len(need) + len(loose) + len(languages)
+    log(f"{len(need)} albums are missing numbers and {len(loose)} songs have no album. "
+        f"{len(languages)} albums are asked of Apple for their language.")
     review, done = [], 0
     for (owner, name), group in sorted(need.items()):
         if stop():
@@ -262,7 +268,151 @@ def proposals(songs: list, log=print, stop=lambda: False) -> list:
         result = proposal("loose", f"loose:{mbid}", info, [s for s, _, _ in items], found, mean, "No album") if found else None
         if result:
             review.append(result)
+    labels = Counter(s["genre"] for s in songs if s["genre"])
+    for p in [p for p in review if p["kind"] == "loose"]:  # the album MusicBrainz put them on is the one to ask about
+        if stop():
+            break
+        group = [s for s in loose if s["id"] in {r["id"] for r in p["songs"]}]
+        try:
+            add_language(p, group, apple_album(p["album"], p["albumArtist"], [p["year"]], len(group)), labels)
+        except enrich.LOOKUP_FAILED:
+            pass
+    keyed = {p["key"]: p for p in review}
+    for (owner, name), group in sorted(languages.items()):
+        if stop():
+            break
+        done += 1
+        try:
+            found = apple_album(name, owner, [s["year"] for s in group], len(group))
+        except enrich.LOOKUP_FAILED as error:
+            log(f"[{done}/{total}] {name} - Apple failed ({type(error).__name__})")
+            continue
+        key = f"album:{owner} | {name}"
+        p = keyed.get(key) or {"key": key, "kind": "album", "mbid": None, "album": name, "albumArtist": owner, "year": 0, "current": name,
+                               "score": 0.0, "level": "low", "songs": [], "unmatched": [], "source": "itunes"}
+        added = add_language(p, group, found, labels)
+        language = language_of(found["genre"]) if found else None
+        log(f"[{done}/{total}] {name} - " + (f"Apple: {language}" + ("" if added else ", as tagged") if language
+                                             else f"Apple: {found['genre']}, no language" if found else "not in Apple's store"))
+        if added and key not in keyed:
+            p.update(score=found["score"], level=level(found["score"]))
+            keyed[key] = p
+            review.append(p)
     return review
+
+
+# -- language, from Apple ---------------------------------------------------------------------------
+# MusicBrainz rarely knows what language a song is sung in: a release's "language" is that of its track list, and
+# few recordings are linked to a work that has one. Apple's store does: in India it files film music under its
+# language, "Kannada", "Tamil", and "Bollywood" for Hindi. Where it names one, the album is offered that genre;
+# "Regional Indian", "Soundtrack" and the rest name none, and nothing is offered.
+
+ITUNES = "https://itunes.apple.com/search?"
+LANGUAGES = {  # a language -> the genres that mean it
+    "Hindi": ["Hindi", "Bollywood", "Болливуд"], "Kannada": ["Kannada"], "Tamil": ["Tamil"], "Telugu": ["Telugu"],
+    "Malayalam": ["Malayalam"], "Marathi": ["Marathi"], "Punjabi": ["Punjabi"], "Bengali": ["Bengali", "Bangla"],
+    "Gujarati": ["Gujarati"], "Bhojpuri": ["Bhojpuri"], "Odia": ["Odia", "Oriya"], "Assamese": ["Assamese"],
+    "Urdu": ["Urdu"], "Rajasthani": ["Rajasthani"], "Haryanvi": ["Haryanvi"], "Konkani": ["Konkani"], "Tulu": ["Tulu"]}
+_WORDS = {name.casefold(): language for language, names in LANGUAGES.items() for name in names}
+# A genre that may well be hiding a language. An album tagged only "Pop" or "Rock" is not asked about.
+MAYBE_A_LANGUAGE = re.compile(r"indian|regional|soundtrack|film|score|ethnic|world|unknown|misc", re.I)
+
+
+def language_of(genre: str):
+    """The language a genre names ("Punjabi Pop" is Punjabi), or None."""
+    return next((_WORDS[w] for w in re.findall(r"\w+", (genre or "").casefold()) if w in _WORDS), None)
+
+
+def worth_a_language(songs: list) -> bool:
+    return any(not s.get("genre") or language_of(s["genre"]) or MAYBE_A_LANGUAGE.search(s["genre"]) for s in songs)
+
+
+def genre_name(language: str, labels: Counter) -> str:
+    """What the library already calls this language, its most used name for it ("Bollywood" or "Hindi"), else the language."""
+    known = [(n, g) for g, n in labels.items() if language_of(g) == language]
+    return max(known)[1] if known else language
+
+
+def album_name(name: str) -> str:
+    return re.sub(r"\s+-\s+(EP|Single)$", "", name or "")
+
+
+def credit_fit(who: str, credits: str) -> float:
+    """How well an artist matches the best of a list of credits ("Guru Kiran, Upendra & ..."), spaces and dots aside."""
+    names = [n.strip() for n in re.split(r",|&|\band\b|\bfeat\.?|\bft\.?", credits or "") if n.strip()]
+    squash = lambda text: re.sub(r"\W+", "", text.casefold())
+    if any(squash(who) == squash(n) for n in names):
+        return 1.0
+    return max((similar(who, n) for n in names), default=0.0)
+
+
+def apple_album(album: str, artist: str, years=(), songs: int = 0):
+    """The album in Apple's Indian store, with its genre: {"genre", "album", "artist", "score"}, or None.
+
+    Asked with the artist first, then without, as names are often written differently there. An album by someone else
+    of the same name is taken only when every one of that name is filed under the same language, and then as a weaker
+    match. Two answers that fit as well and name different languages (a film and its dub) are no answer, and a version
+    whose name gives another language ("[Tamil Version]") counts for less. `songs`: how many the album has here, so a
+    single of the same name is not taken for an album of several songs. An album whose own name gives a language is
+    only matched to a version in that language."""
+    who = first_credit(artist) if artist and artist.lower() != "various artists" else ""
+    words, years = search_words(album), {y for y in years if y}
+    if not words:
+        return None
+    own = language_of(album)
+    theirs, others = [], []
+    for term in ([f"{search_words(who)} {words}"] if who else []) + [words]:
+        url = ITUNES + urllib.parse.urlencode({"term": term, "entity": "album", "country": "IN", "limit": 10})
+        for r in (enrich.fetch(url, pace=enrich.ITUNES_DELAY) or {}).get("results", []):
+            name = r.get("collectionName", "")
+            fit = similar(album, album_name(name))
+            if fit < 0.8 or not r.get("primaryGenreName") or (r.get("trackCount") or 0) < min(songs, 3):
+                continue
+            if own and language_of(r["primaryGenreName"]) not in (own, None):
+                continue  # the album's own name says which version it is: "KGF Chapter 1 (Kannada)"
+            owner = credit_fit(who, r.get("artistName", "")) if who else 0.8
+            year = year_of(r.get("releaseDate"))
+            near = 0.1 if years and year and min(abs(year - y) for y in years) <= 1 else 0.0
+            dub = 0.15 if language_of(name) and language_of(name) != own else 0.0
+            score = fit * 0.6 + owner * 0.4 + near - dub  # not capped yet: the year must still tell two perfect names apart
+            (theirs if owner >= 0.5 else others).append((score, r))
+        if theirs:
+            break
+    if theirs:
+        theirs.sort(key=lambda x: -x[0])
+        score, best = theirs[0]
+        if len({language_of(r["primaryGenreName"]) for s, r in theirs if s >= score - 0.05} - {None}) > 1:
+            return None
+    else:
+        same = [(s, r) for s, r in others if similar(album, album_name(r.get("collectionName", ""))) >= 0.9]
+        languages = {language_of(r["primaryGenreName"]) for _, r in same}
+        if len(languages) != 1 or None in languages:
+            return None
+        score, best = 0.7, max(same, key=lambda x: x[0])[1]
+    return {"genre": best["primaryGenreName"], "album": best.get("collectionName", ""), "artist": best.get("artistName", ""), "score": round(min(1.0, score), 3)}
+
+
+def add_language(p: dict, songs: list, found, labels: Counter) -> bool:
+    """Gives the proposal the genre Apple's language means, for the songs not already tagged with it. Ticked at first only
+    when it replaces no other language. False when there is nothing to change."""
+    language = language_of(found["genre"]) if found else None
+    if not language:
+        return False
+    genre = genre_name(language, labels)
+    change = [s for s in songs if language_of(s["genre"]) != language]
+    if not change:
+        return False
+    rows = {r["id"]: r for r in p["songs"]}
+    for s in change:
+        row = rows.get(s["id"])
+        if row is None:
+            row = rows[s["id"]] = {"id": s["id"], "title": s["title"], "score": found["score"], "set": {}, "before": {}}
+            p["songs"].append(row)
+        row["set"]["genre"], row["before"]["genre"] = genre, s["genre"]
+    p["apple"] = {"genre": genre, "said": found["genre"], "album": found["album"], "artist": found["artist"], "score": found["score"]}
+    if not any(language_of(s["genre"]) for s in change):
+        p["default"] = DEFAULT[p["kind"]] + ["genre"]
+    return True
 
 
 def scan(songs: list, log=print, stop=lambda: False) -> list:
@@ -307,24 +457,22 @@ def accept_all(accepted: dict) -> dict:
 
 def manifest(review: list, decisions: dict) -> dict:
     """The accepted proposals, with only the field groups that are ticked, as an `ipodctl retag` manifest."""
-    songs, seen = [], set()
+    songs = {}  # id -> values; what an earlier proposal gives a song stays
+    def give(song_id, values):
+        for k, v in values.items():
+            songs.setdefault(song_id, {}).setdefault(k, v)
     for p in review:
         d = decisions.get(p["key"])
         if not d or d.get("status") != "accepted":
             continue
-        allowed = {f for g in d.get("fields", DEFAULT[p["kind"]]) if g in GROUPS for f in GROUPS[g]}
+        allowed = {f for g in d.get("fields", p.get("default", DEFAULT[p["kind"]])) if g in GROUPS for f in GROUPS[g]}
         for s in p["songs"]:
-            values = {k: v for k, v in s["set"].items() if k in allowed}
-            if values and s["id"] not in seen:
-                seen.add(s["id"])
-                songs.append({"id": s["id"], "set": values})
+            give(s["id"], {k: v for k, v in s["set"].items() if k in allowed})
         # A song of the album that was not matched goes with the rest: on its old name it would be a second album.
         together = {k: v for k, v in (("album", p["album"]), ("albumartist", p["albumArtist"])) if k in allowed and v}
         for u in p["unmatched"] if p["kind"] == "album" and together else []:
-            if u["id"] not in seen:
-                seen.add(u["id"])
-                songs.append({"id": u["id"], "set": together})
-    return {"version": 1, "songs": songs}
+            give(u["id"], together)
+    return {"version": 1, "songs": [{"id": i, "set": v} for i, v in songs.items() if v]}
 
 
 def consume() -> None:
@@ -606,9 +754,11 @@ def search_album(songs: list) -> dict:
     return {path: from_release(info, track, release) for path, (track, _) in found.items()}
 
 
-def look_up_songs(songs: list, log=print, stop=lambda: False) -> dict:
+def look_up_songs(songs: list, log=print, stop=lambda: False, genres=()) -> dict:
     """path -> candidates, for songs still in their folder. Albums are asked as albums first, then every song on its
-    own, so each has other choices too. Nothing is kept here and nothing is written."""
+    own, so each has other choices too. Then the album each song most likely belongs to is asked of Apple for its
+    language, which its candidates on that album carry as a genre. `genres`: those the library uses, so a language
+    keeps the name it already has there. Nothing is kept here and nothing is written."""
     albums = defaultdict(list)
     for s in songs:
         if s.get("album"):
@@ -636,7 +786,39 @@ def look_up_songs(songs: list, log=print, stop=lambda: False) -> dict:
         matches[s["path"]] = found
         best = found[0] if found else None
         log(f"[{n}/{len(songs)}] {s['title']} - " + (f"{len(found)} found, best: {best['title']} on {best['album']}" if best else "not found"))
+    give_languages(songs, matches, Counter(g for g in [*genres, *(s.get("genre") for s in songs)] if g), log, stop)
     return matches
+
+
+def give_languages(songs: list, matches: dict, labels: Counter, log, stop) -> None:
+    """Apple's language for the album of each song's best candidate, as the genre of every candidate on that album."""
+    albums = defaultdict(list)  # (album artist, album) -> songs whose best candidate is on it
+    for s in songs:
+        best = (matches.get(s["path"]) or [None])[0]
+        if best and best.get("album") and worth_a_language([s]):
+            albums[(best["albumartist"], best["album"])].append(s)
+    languages = {}
+    for (owner, name), group in albums.items():
+        if stop():
+            return
+        try:
+            found = apple_album(name, owner, [c["year"] for s in group for c in matches[s["path"]][:1]], len(group))
+        except enrich.LOOKUP_FAILED as error:
+            log(f"Album {name}: Apple failed ({type(error).__name__})")
+            continue
+        language = language_of(found["genre"]) if found else None
+        log(f"Album {name}: " + (f"Apple files it under {found['genre']}" + ("" if language else ", no language") if found else "not in Apple's store"))
+        if language:
+            languages[(fold(owner), fold(name))] = language
+    for s in songs:
+        for c in matches.get(s["path"]) or []:
+            language = languages.get((fold(c["albumartist"]), fold(c["album"])))
+            if language and language_of(s.get("genre") or "") != language:
+                c["genre"] = genre_name(language, labels)
+
+
+def fold(text: str) -> str:
+    return (text or "").casefold().strip()
 
 
 # -- artists ------------------------------------------------------------------------------------

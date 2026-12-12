@@ -934,7 +934,7 @@ const addPicked = s => addMatches(s).find(c => c.id === addChoice[s.path]?.pick)
 function addBase(s) {  // the file's values, with the candidate taken laid over them; an edit goes on top of this
   const v = addFileValues(s), c = addPicked(s);
   if (c) {
-    for (const k of ['title', 'artist', 'album', 'albumartist', 'year', 'track', 'tracks']) if (c[k]) v[k] = c[k];
+    for (const k of ['title', 'artist', 'album', 'albumartist', 'year', 'track', 'tracks', 'genre']) if (c[k]) v[k] = c[k];  // a genre only comes with a language Apple named
     if (c.discs > 1) { v.disc = c.disc; v.discs = c.discs; } else if (c.album !== s.album) { v.disc = 0; v.discs = 0; }
   }
   return v;
@@ -975,7 +975,7 @@ function addSongRow(s) {
   const ch = addChoice[s.path] ?? {}, v = addValues(s), changes = addChanges(s), skipped = !!ch.skip, matches = addMatches(s);
   const picks = `<select data-add-pick="${esc(s.path)}" aria-label="What to use for ${esc(s.title)}" ${skipped ? 'disabled' : ''}>
       <option value="file" ${!addPicked(s) ? 'selected' : ''}>Keep the file’s tags</option>
-      ${matches.map(c => `<option value="${c.id}" ${ch.pick === c.id ? 'selected' : ''}>${esc(c.title)} · ${esc(c.album)}${c.year ? ` (${c.year})` : ''}${c.track ? ` · #${c.track}` : ''} · ${LEVEL_WORD[c.level]}</option>`).join('')}
+      ${matches.map(c => `<option value="${c.id}" ${ch.pick === c.id ? 'selected' : ''}>${esc(c.title)} · ${esc(c.album)}${c.year ? ` (${c.year})` : ''}${c.track ? ` · #${c.track}` : ''}${c.genre ? ` · ${esc(c.genre)}` : ''} · ${LEVEL_WORD[c.level]}</option>`).join('')}
     </select>`;
   const diff = Object.entries(changes).map(([k, x]) => `<span class="ar-ch">${ADD_LABEL[k]} <s>${esc(String(addFileValues(s)[k] || '—'))}</s> → <i>${esc(k === 'compilation' ? (x ? 'yes' : 'no') : String(x || '—'))}</i></span>`).join('');
   const picked = addPicked(s), note = s.problem ? `<span class="ar-warn">${esc(s.problem)}</span>` : s.convert ? `<span class="ar-note">Becomes ${esc(s.convert)}</span>` : '';
@@ -1841,10 +1841,10 @@ function dupClick(ev) {
 $('main').addEventListener('click', dupClick);
 
 /* --------------------------------------------------------------- metadata */
-const META_GROUPS = { tracks: ['track', 'tracks', 'disc', 'discs'], year: ['year'], albumartist: ['albumartist'], album: ['album'], title: ['title'], artist: ['artist'] };
-const META_DEFAULT = { album: ['tracks', 'year', 'albumartist'], loose: Object.keys(META_GROUPS) };
-const META_LABEL = { tracks: 'Track numbers', year: 'Year', albumartist: 'Album artist', album: 'Album name', title: 'Titles', artist: 'Artists' };
-const META_FIELD = { track: 'track', tracks: 'total tracks', disc: 'disc', discs: 'total discs', year: 'year', albumartist: 'album artist', album: 'album', title: 'title', artist: 'artist' };
+const META_GROUPS = { tracks: ['track', 'tracks', 'disc', 'discs'], year: ['year'], albumartist: ['albumartist'], album: ['album'], title: ['title'], artist: ['artist'], genre: ['genre'] };
+const META_DEFAULT = { album: ['tracks', 'year', 'albumartist'], loose: ['tracks', 'year', 'albumartist', 'album', 'title', 'artist'] };  // a proposal with a genre brings its own
+const META_LABEL = { tracks: 'Track numbers', year: 'Year', albumartist: 'Album artist', album: 'Album name', title: 'Titles', artist: 'Artists', genre: 'Language as genre' };
+const META_FIELD = { track: 'track', tracks: 'total tracks', disc: 'disc', discs: 'total discs', year: 'year', albumartist: 'album artist', album: 'album', title: 'title', artist: 'artist', genre: 'genre' };
 const DEMO_META = { proposals: [
   { key: 'album:Demo | Night Train', kind: 'album', album: 'Night Train (Original Soundtrack)', albumArtist: 'The Lanterns', year: 2011, current: 'Night Train', score: 0.96, level: 'high',
     songs: [{ id: 1, title: 'Lanterns', set: { track: 6, tracks: 14, year: 2011 }, before: { track: 0, tracks: 0, year: 0 } }, { id: 2, title: 'First Light', set: { track: 4, tracks: 14, year: 2011 }, before: { track: 0, tracks: 0, year: 0 } }], unmatched: [] },
@@ -1852,7 +1852,10 @@ const DEMO_META = { proposals: [
     songs: [{ id: 3, title: 'Mira Vale - Open Water', set: { track: 5, tracks: 6, year: 2016, albumartist: 'Iris Hale', album: 'Quiet Hours', title: 'Open Water', artist: 'Mira Vale' },
       before: { track: 0, tracks: 0, year: 0, albumartist: '', album: '', title: 'Mira Vale - Open Water', artist: '' } }], unmatched: [] },
   { key: 'album:Demo | Paper Moons', kind: 'album', album: 'Paper Moons (Original Soundtrack)', albumArtist: 'Tom Reed', year: 2022, current: 'Paper Moons', score: 0.74, level: 'medium',
-    songs: [{ id: 4, title: 'Slow Rivers', set: { track: 2, tracks: 7, year: 2022 }, before: { track: 0, tracks: 0, year: 0 } }], unmatched: [{ id: 5, title: 'Moon Theme' }] }],
+    songs: [{ id: 4, title: 'Slow Rivers', set: { track: 2, tracks: 7, year: 2022 }, before: { track: 0, tracks: 0, year: 0 } }], unmatched: [{ id: 5, title: 'Moon Theme' }] },
+  { key: 'album:Demo | Monsoon Letters', kind: 'album', source: 'itunes', album: 'Monsoon Letters', albumArtist: 'Arun Kesh', year: 0, current: 'Monsoon Letters', score: 0.93, level: 'high',
+    apple: { genre: 'Kannada', said: 'Kannada', album: 'Monsoon Letters (Original Motion Picture Soundtrack)', artist: 'Arun Kesh', score: 0.93 }, default: ['tracks', 'year', 'albumartist', 'genre'],
+    songs: [{ id: 6, title: 'Rain Song', set: { genre: 'Kannada' }, before: { genre: '' } }, { id: 7, title: 'Letters', set: { genre: 'Kannada' }, before: { genre: '' } }], unmatched: [] }],
   decisions: {} };
 let metaState = null, metaLoading = false, metaPending = {}, metaOpen = new Set(), metaError = null;
 async function loadMeta() {
@@ -1861,7 +1864,7 @@ async function loadMeta() {
   metaLoading = false; if (route === 'metadata') render();
 }
 const metaNow = () => demo ? DEMO_META : metaState;
-const metaFields = p => (metaNow().decisions[p.key] || {}).fields || metaPending[p.key] || META_DEFAULT[p.kind];
+const metaFields = p => (metaNow().decisions[p.key] || {}).fields || metaPending[p.key] || p.default || META_DEFAULT[p.kind];
 const metaGroupOf = k => Object.keys(META_GROUPS).find(g => META_GROUPS[g].includes(k));
 const metaShown = (s, fields) => Object.entries(s.set).filter(([k]) => fields.includes(metaGroupOf(k)));
 const metaWill = p => p.songs.filter(s => metaShown(s, metaFields(p)).length).length;  // the songs that really change, with what is ticked
@@ -1872,10 +1875,11 @@ function metaCard(p, busy) {
     `<label class="chip"><input type="checkbox" data-mf="${g}" data-key="${esc(p.key)}" ${fields.includes(g) ? 'checked' : ''} ${busy ? 'disabled' : ''}>${META_LABEL[g]}<span class="n">${touched(g)}</span></label>`).join('');
   const rows = p.songs.map(s => `<div class="mp-song"><b>${esc(s.title || 'Untitled')}</b><span>${metaShown(s, fields).map(([k, v]) =>
     `${META_FIELD[k]} ${esc(String(s.before[k] || '—'))} → <i>${esc(String(v))}</i>`).join(' · ') || 'nothing ticked'}</span></div>`).join('');
-  const left = p.unmatched.length ? `<div class="mp-left">Not matched, left as they are: ${p.unmatched.map(u => esc(u.title)).join(', ')}</div>` : '';
+  const left = p.unmatched.length ? `<div class="mp-left">Not matched to a track, their numbers left as they are: ${p.unmatched.map(u => esc(u.title)).join(', ')}</div>` : '';
   return `<div class="mp ${state}" data-state="${state}"><div class="mp-head"><div class="mp-t"><h3>${esc(p.album)}</h3>
-      <div class="sub">${esc(p.albumArtist)}${p.year ? ` · ${p.year}` : ''} · now: ${esc(p.current)} · ${plural(p.songs.length, 'song', 'songs')}</div></div>
-      <span class="lvl ${p.level}" data-tip="Match to MusicBrainz: ${Math.round(p.score * 100)}%">${p.level === 'high' ? 'Strong match' : p.level === 'medium' ? 'Check this' : 'Weak match'}</span>
+      <div class="sub">${esc(p.albumArtist)}${p.year ? ` · ${p.year}` : ''} · now: ${esc(p.current)} · ${plural(p.songs.length, 'song', 'songs')}</div>
+      ${p.apple ? `<div class="sub">Apple files it under ${esc(p.apple.said)}${p.apple.said !== p.apple.genre ? `, your ${esc(p.apple.genre)}` : ''}: “${esc(p.apple.album)}” by ${esc(p.apple.artist)}</div>` : ''}</div>
+      <span class="lvl ${p.level}" data-tip="Match to ${p.source === 'itunes' ? 'Apple’s store' : 'MusicBrainz'}: ${Math.round(p.score * 100)}%">${p.level === 'high' ? 'Strong match' : p.level === 'medium' ? 'Check this' : 'Weak match'}</span>
       <div class="mp-act"><button class="btn small ${state === 'accepted' ? 'prominent' : ''}" data-mact="${state === 'accepted' ? 'reset' : 'accepted'}" data-key="${esc(p.key)}" ${busy || (state !== 'accepted' && !metaWill(p)) ? 'disabled' : ''} ${metaWill(p) ? '' : 'title="Tick something to change first"'}>${state === 'accepted' ? `${icon('check')}Accepted` : 'Accept'}</button>
         <button class="btn small plain" data-mact="${state === 'skipped' ? 'reset' : 'skipped'}" data-key="${esc(p.key)}" ${busy ? 'disabled' : ''}>${state === 'skipped' ? 'Undo skip' : 'Skip'}</button></div></div>
     <div class="mp-chips">${chips}</div>
@@ -1893,9 +1897,9 @@ function viewMeta() {
   if (!demo && metaError) return `<div class="empty"><h2>The proposals can’t be read</h2>${esc(metaError)}<div><button class="btn" data-m="retry">Try again</button></div></div>`;
   if (!demo && !metaState) { loadMeta(); return `<div class="empty"><h2>Reading the proposals…</h2></div>`; }
   const M = demo ? DEMO_META : metaState, list = M.proposals;
-  return `<p class="page-note">MusicBrainz’s answers for albums missing numbers, years or album artists. Nothing changes until you accept and apply.</p>
+  return `<p class="page-note">MusicBrainz’s answers for albums missing numbers, years or album artists, and the language Apple’s store gives Indian albums, as their genre. Nothing changes until you accept and apply.</p>
     ${list.length ? `<div class="mps">${list.map(p => metaCard(p, busy)).join('')}</div>`
-      : `<div class="empty"><h2>No proposals yet</h2>Scan MusicBrainz to look for better names, numbers and years. The first scan takes a few minutes.</div>`}`;
+      : `<div class="empty"><h2>No proposals yet</h2>Scan MusicBrainz to look for better names, numbers, years and languages. The first scan takes several minutes.</div>`}`;
 }
 async function metaDecide(key, status, fields) {
   if (demo) { const d = DEMO_META.decisions; if (status === 'reset') delete d[key]; else d[key] = { status, ...(fields ? { fields } : {}) }; return render(); }
@@ -1912,7 +1916,7 @@ async function metaAction(act) {
   }
   if (act === 'preview') return job('/api/meta-preview', {});
   const n = M.proposals.filter(p => (M.decisions[p.key] || {}).status === 'accepted').reduce((a, p) => a + metaWill(p), 0);
-  if (!await ask({ title: `Write the metadata of ${plural(n, 'song', 'songs')}?`, message: `The accepted values are written to the iPod: titles, artists, albums, years and track numbers, depending on what you ticked. Changing an album name or album artist moves songs between albums. A backup of the library is saved first, and you can restore it from Backups. Music must be closed.${note}`, ok: 'Write' })) return;
+  if (!await ask({ title: `Write the metadata of ${plural(n, 'song', 'songs')}?`, message: `The accepted values are written to the iPod: titles, artists, albums, years, track numbers and genres, depending on what you ticked. Changing an album name or album artist moves songs between albums. A backup of the library is saved first, and you can restore it from Backups. Music must be closed.${note}`, ok: 'Write' })) return;
   return job('/api/meta-apply', { confirm: true });
 }
 document.addEventListener('change', ev => {

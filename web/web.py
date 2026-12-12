@@ -1015,7 +1015,9 @@ class App:
             log(f"Files found: {len(songs)}")
             for problem in listing.get("problems") or []:
                 log(f"  - SKIPPED {problem}")
-            matches = meta.look_up_songs(songs, log, self.job.cancel.is_set)
+            library = enrich.HOME / "library.json"
+            genres = [t.get("genre") for t in json.loads(library.read_text())["tracks"]] if library.exists() else []
+            matches = meta.look_up_songs(songs, log, self.job.cancel.is_set, genres)
             enrich.HOME.mkdir(parents=True, exist_ok=True)
             ADD_REVIEW.write_text(json.dumps({"version": 2, "path": path, "songs": songs, "matches": matches, "choices": {}}))
             found = sum(1 for m in matches.values() if m)

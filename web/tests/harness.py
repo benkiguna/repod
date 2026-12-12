@@ -33,6 +33,7 @@ import tidy  # noqa: E402
 import web  # noqa: E402
 
 enrich.MB_DELAY = 0  # the polite wait between MusicBrainz requests; these are canned
+enrich.ITUNES_DELAY = 0
 
 IPOD = STATE / "ipod"
 MOUNT = IPOD / "mount"

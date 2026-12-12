@@ -51,10 +51,12 @@ USER_AGENT = "RePod/0.1 ({})".format(os.environ.get("REPOD_CONTACT", "https://gi
 CONFIDENT = 0.88   # both title and artist at least this similar
 MIN_SCORE = 0.6    # below this a candidate is not even worth showing
 MB_DELAY = 1.1     # seconds between MusicBrainz requests
+ITUNES_DELAY = 3.0  # Apple's search allows about 20 requests a minute; a scan of a whole library asks more than that
 LOOKUP_FAILED = (urllib.error.URLError, OSError, ValueError, http.client.HTTPException)  # offline, throttled, or an answer that is not what was asked for
 NEEDS_PNG = {".heic", ".tif", ".tiff"}  # a browser can't show these, and the page has to
 
 _last_mb = 0.0
+_last_paced: dict = {}  # host -> when it was last asked, for `fetch(pace=...)`
 BYPASS_CACHE = False  # set while re-checking: fetch() asks the internet again and overwrites the cache
 
 
@@ -78,8 +80,9 @@ def similar(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, a, b).ratio()
 
 
-def fetch(url: str, *, binary: bool = False, mb: bool = False):
-    """GET with an on-disk cache (negative answers included). Returns bytes/JSON, or None for 404."""
+def fetch(url: str, *, binary: bool = False, mb: bool = False, pace: float = 0):
+    """GET with an on-disk cache (negative answers included). Returns bytes/JSON, or None for 404.
+    `pace`: seconds to leave between two requests to the same host, for a service with a rate limit."""
     global _last_mb
     CACHE.mkdir(parents=True, exist_ok=True)
     path = CACHE / hashlib.sha1(url.encode()).hexdigest()
@@ -90,6 +93,11 @@ def fetch(url: str, *, binary: bool = False, mb: bool = False):
         return data if binary else json.loads(data)
     if mb:
         wait = MB_DELAY - (time.monotonic() - _last_mb)
+        if wait > 0:
+            time.sleep(wait)
+    host = urllib.parse.urlsplit(url).netloc
+    if pace:
+        wait = pace - (time.monotonic() - _last_paced.get(host, 0.0))
         if wait > 0:
             time.sleep(wait)
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
@@ -109,6 +117,8 @@ def fetch(url: str, *, binary: bool = False, mb: bool = False):
         finally:
             if mb:
                 _last_mb = time.monotonic()
+            if pace:
+                _last_paced[host] = time.monotonic()
     answer = data if binary else json.loads(data)  # before it is kept: a maintenance page must not stay in the cache as the answer
     path.write_bytes(data)
     return answer
